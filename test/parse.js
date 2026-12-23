@@ -42,3 +42,52 @@ test('parse shell commands', function (t) {
 
 	t.end();
 });
+
+test('parse stays linear in token count (GHSA-395f-4hp3-45gv)', function (t) {
+	// the old concat-in-reduce finalizer was O(n^2): this many tokens took
+	// ~minutes, so under the unfixed code this test hangs rather than passes
+	var n = 2e5;
+	var input = new Array(n + 1).join('x '); // avoid String#repeat for old engines
+
+	var words = parse(input);
+	t.equal(words.length, n, 'every token is returned');
+	t.equal(words[0], 'x', 'first token is correct');
+	t.equal(words[n - 1], 'x', 'last token is correct');
+
+	var withEnv = parse(input, function () { return 'v'; });
+	t.equal(withEnv.length, n, 'env-function path returns every token');
+
+	t.end();
+});
+
+test('parse does not re-copy its accumulated result per token (GHSA-395f-4hp3-45gv)', function (t) {
+	// deterministic counterpart of the timing test above: count the elements
+	// Array#concat copies out of its receiver while parsing. The old finalizers
+	// (`prev.concat(arg)` / `acc.concat(s)`) copy ~n^2/2 elements for n tokens.
+	var n = 1000;
+	var input = new Array(n + 1).join('x ');
+	var origConcat = Array.prototype.concat;
+	var copied = 0;
+
+	function countingParse() {
+		var args = arguments;
+		copied = 0;
+		Array.prototype.concat = function () { // eslint-disable-line no-extend-native
+			copied += this.length;
+			return origConcat.apply(this, arguments);
+		};
+		try {
+			return parse.apply(null, args);
+		} finally {
+			Array.prototype.concat = origConcat; // eslint-disable-line no-extend-native
+		}
+	}
+
+	t.equal(countingParse(input).length, n, 'every token is returned');
+	t.ok(copied < n, 'parse does not copy the accumulator per token (copied ' + copied + ' elements)');
+
+	t.equal(countingParse(input, function () { return 'v'; }).length, n, 'env-function path returns every token');
+	t.ok(copied < n, 'env-function path does not copy the accumulator per token (copied ' + copied + ' elements)');
+
+	t.end();
+});
